@@ -413,7 +413,7 @@ const synthesisSchema = {
 
 function providerIssue(error) {
   if (error.status === 401 || error.status === 403) return "provider_access";
-  if (error.status === 429 && error.code === "insufficient_quota") return "provider_quota";
+  if (error.status === 429 && ["insufficient_quota", "credit_balance_exhausted"].includes(error.code)) return "provider_quota";
   if (error.status === 429) return "provider_limit";
   if (error.name === "AbortError" || error.name === "TimeoutError") return "provider_timeout";
   if (error.status === 400 || error.status === 404) return "provider_request";
@@ -719,7 +719,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.2.5"
+    version: "10.2.6"
   });
 });
 
