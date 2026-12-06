@@ -395,6 +395,14 @@ const synthesisSchema = {
   required: ANALYSIS_FIELDS
 };
 
+function providerIssue(error) {
+  if (error.status === 401 || error.status === 403) return "provider_access";
+  if (error.status === 429) return "provider_limit";
+  if (error.name === "AbortError" || error.name === "TimeoutError") return "provider_timeout";
+  if (error.status === 400 || error.status === 404) return "provider_request";
+  return "provider_unavailable";
+}
+
 async function openAIResponse(options, timeoutMs) {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -406,7 +414,7 @@ async function openAIResponse(options, timeoutMs) {
     body: JSON.stringify({ store: false, ...options })
   });
 
-  if (!response.ok) throw new Error(`OpenAI HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`OpenAI HTTP ${response.status}`), { status: response.status });
   const data = await response.json();
   if (data.status !== "completed") throw new Error(`OpenAI response ${data.status || "unknown"}`);
 
@@ -476,10 +484,10 @@ async function researchCountry(country, keywords, domains, kind, limit) {
       }
       summaries.push(evidenceText);
     }
-    return { sources: [...sources.values()], summary: summaries.join("\n"), error: false };
+    return { sources: [...sources.values()], summary: summaries.join("\n") };
   } catch (err) {
     console.error(`Country ${kind} research failed:`, err.message);
-    return { sources: [], summary: "", error: true };
+    return { sources: [], summary: "", issue: providerIssue(err) };
   }
 }
 
@@ -487,7 +495,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
   const sources = new Map([...media.sources, ...official.sources].map((source) => [source.id, source]));
   const fields = { ...EMPTY_ANALYSIS, general: wikipediaSummary || EMPTY_ANALYSIS.general };
   const analysisSources = {};
-  const baseline = { fields, analysisSources, error: false };
+  const baseline = { fields, analysisSources };
   if (!sources.size) return baseline;
 
   try {
@@ -517,14 +525,14 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
     return baseline;
   } catch (err) {
     console.error("Country synthesis failed:", err.message);
-    return { ...baseline, error: true };
+    return { ...baseline, issue: providerIssue(err) };
   }
 }
 
 async function generateCountryProfile(country) {
   const subject = country === "Macedonia" ? "North Macedonia" : country;
   const config = getCountryConfig(country);
-  const emptyResearch = { sources: [], summary: "", error: true };
+  const emptyResearch = { sources: [], summary: "", issue: "provider_configuration" };
   const [wikipediaSummary, media, official] = await Promise.all([
     fetchWikipediaSummary(country),
     OPENAI_API_KEY
@@ -534,16 +542,16 @@ async function generateCountryProfile(country) {
       ? researchCountry(subject, config.keywords, [...new Set([...config.officialDomains, ...DEFAULT_OFFICIAL_DOMAINS, "mfa.gov.mk", "vlada.mk"])], "official", 8)
       : emptyResearch
   ]);
-  const { fields, analysisSources, error } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
+  const { fields, analysisSources, issue } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
   if (country === "United States") fields.usa = "This profile covers the United States, so a bilateral relationship with itself does not apply.";
   if (country === "Macedonia") fields.mk = "This profile covers North Macedonia, so a bilateral relationship with itself does not apply.";
 
-  const failed = error || media.error || official.error;
+  const analysisIssue = issue || media.issue || official.issue;
   const ready = ANALYSIS_FIELDS.every((field) =>
     analysisSources[field]?.length ||
     (field === "usa" && country === "United States") ||
     (field === "mk" && country === "Macedonia"));
-  const status = ready && !failed ? "ready" : media.sources.length || official.sources.length ? "partial" : failed ? "unavailable" : "insufficient_sources";
+  const status = ready && !analysisIssue ? "ready" : media.sources.length || official.sources.length ? "partial" : analysisIssue ? "unavailable" : "insufficient_sources";
 
   return {
     country,
@@ -552,6 +560,7 @@ async function generateCountryProfile(country) {
     officialSources: official.sources,
     analysisSources,
     analysisStatus: status,
+    analysisIssue,
     updatedAt: new Date().toISOString()
   };
 }
@@ -593,7 +602,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.2.0"
+    version: "10.2.1"
   });
 });
 
