@@ -403,6 +403,16 @@ function providerIssue(error) {
   return "provider_unavailable";
 }
 
+function providerErrorDetail(error) {
+  const valid = (value) => typeof value === "string" && /^[a-z0-9_.\[\]-]{1,70}$/i.test(value);
+  if (error.status !== 400 && error.status !== 404) return undefined;
+  return {
+    status: error.status,
+    code: valid(error.code) ? error.code : undefined,
+    parameter: valid(error.parameter) ? error.parameter : undefined
+  };
+}
+
 async function openAIResponse(options, timeoutMs) {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -414,7 +424,14 @@ async function openAIResponse(options, timeoutMs) {
     body: JSON.stringify({ store: false, ...options })
   });
 
-  if (!response.ok) throw Object.assign(new Error(`OpenAI HTTP ${response.status}`), { status: response.status });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw Object.assign(new Error(`OpenAI HTTP ${response.status}`), {
+      status: response.status,
+      code: body?.error?.code,
+      parameter: body?.error?.param
+    });
+  }
   const data = await response.json();
   if (data.status !== "completed") throw new Error(`OpenAI response ${data.status || "unknown"}`);
 
@@ -487,7 +504,7 @@ async function researchCountry(country, keywords, domains, kind, limit) {
     return { sources: [...sources.values()], summary: summaries.join("\n") };
   } catch (err) {
     console.error(`Country ${kind} research failed:`, err.message);
-    return { sources: [], summary: "", issue: providerIssue(err) };
+    return { sources: [], summary: "", issue: providerIssue(err), detail: providerErrorDetail(err) };
   }
 }
 
@@ -525,7 +542,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
     return baseline;
   } catch (err) {
     console.error("Country synthesis failed:", err.message);
-    return { ...baseline, issue: providerIssue(err) };
+    return { ...baseline, issue: providerIssue(err), detail: providerErrorDetail(err) };
   }
 }
 
@@ -542,7 +559,7 @@ async function generateCountryProfile(country) {
       ? researchCountry(subject, config.keywords, [...new Set([...config.officialDomains, ...DEFAULT_OFFICIAL_DOMAINS, "mfa.gov.mk", "vlada.mk"])], "official", 8)
       : emptyResearch
   ]);
-  const { fields, analysisSources, issue } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
+  const { fields, analysisSources, issue, detail } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
   if (country === "United States") fields.usa = "This profile covers the United States, so a bilateral relationship with itself does not apply.";
   if (country === "Macedonia") fields.mk = "This profile covers North Macedonia, so a bilateral relationship with itself does not apply.";
 
@@ -561,6 +578,7 @@ async function generateCountryProfile(country) {
     analysisSources,
     analysisStatus: status,
     analysisIssue,
+    analysisIssueDetail: detail || media.detail || official.detail,
     updatedAt: new Date().toISOString()
   };
 }
@@ -602,7 +620,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.2.1"
+    version: "10.2.2"
   });
 });
 
