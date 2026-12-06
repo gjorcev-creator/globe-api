@@ -1,5 +1,6 @@
 const express = require("express");
 const cors = require("cors");
+const RssParser = require("rss-parser");
 const countryNames = require("./country-names.json");
 
 const fetch = (...args) =>
@@ -389,15 +390,30 @@ const citedSection = {
   properties: { text: { type: "string" }, sourceIds: { type: "array", items: { type: "string" } } },
   required: ["text", "sourceIds"]
 };
+const articleAnalysisSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    sourceId: { type: "string" },
+    summary: { type: "string" },
+    significance: { type: "string" },
+    caveat: { type: "string" }
+  },
+  required: ["sourceId", "summary", "significance", "caveat"]
+};
 const synthesisSchema = {
   type: "object",
   additionalProperties: false,
-  properties: Object.fromEntries(ANALYSIS_FIELDS.map((field) => [field, citedSection])),
-  required: ANALYSIS_FIELDS
+  properties: {
+    ...Object.fromEntries(ANALYSIS_FIELDS.map((field) => [field, citedSection])),
+    articles: { type: "array", items: articleAnalysisSchema }
+  },
+  required: [...ANALYSIS_FIELDS, "articles"]
 };
 
 function providerIssue(error) {
   if (error.status === 401 || error.status === 403) return "provider_access";
+  if (error.status === 429 && error.code === "insufficient_quota") return "provider_quota";
   if (error.status === 429) return "provider_limit";
   if (error.name === "AbortError" || error.name === "TimeoutError") return "provider_timeout";
   if (error.status === 400 || error.status === 404) return "provider_request";
@@ -484,6 +500,60 @@ async function searchWithOpenAI(request, domains) {
   }
 }
 
+const publisherFeeds = [
+  { name: "BBC News", url: "https://feeds.bbci.co.uk/news/world/rss.xml", domains: ["bbc.co.uk", "bbc.com"] },
+  { name: "The Guardian", url: "https://www.theguardian.com/world/rss", domains: ["theguardian.com"] },
+  { name: "France 24", url: "https://www.france24.com/en/rss", domains: ["france24.com"] }
+];
+const rssParser = new RssParser();
+let rssCache;
+
+function getPublisherArticles() {
+  if (rssCache?.expiresAt > Date.now()) return rssCache.articles;
+
+  const articles = Promise.all(publisherFeeds.map(async (publisher) => {
+    try {
+      const response = await fetch(publisher.url, { signal: AbortSignal.timeout(4500) });
+      if (!response.ok) return [];
+      const feed = await rssParser.parseString(await response.text());
+      return feed.items.slice(0, 60).flatMap((item) => {
+        const date = Date.parse(item.isoDate || item.pubDate);
+        const source = citationSource({ type: "url_citation", title: item.title, url: item.link }, publisher.domains);
+        if (!source || !Number.isFinite(date) || date > Date.now() || Date.now() - date > 30 * 86400000) return [];
+        return [{ ...source, source: publisher.name, date, description: (item.contentSnippet || "").slice(0, 450) }];
+      });
+    } catch (error) {
+      console.error(`News feed unavailable (${publisher.name}):`, error.name);
+      return [];
+    }
+  })).then((items) => items.flat());
+
+  rssCache = { expiresAt: Date.now() + 5 * 60000, articles };
+  return articles;
+}
+
+async function mediaWithPublisherFallback(country, research) {
+  if (research.sources.length) return research;
+
+  const countryNames = {
+    France: /\b(?:France|French)\b/i,
+    "United States": /\bUnited States\b|\bU\.S\.(?=\W|$)|\bUS\b/,
+    "North Macedonia": /\b(?:North Macedonia|Macedonian)\b/i
+  };
+  const escaped = country.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&");
+  const matches = countryNames[country] || new RegExp(`\\b${escaped}\\b`, "i");
+  const articles = (await getPublisherArticles())
+    .filter((item) => matches.test(`${item.title} ${item.description}`))
+    .sort((a, b) => b.date - a.date);
+  const selected = [...new Map(articles.map((article) => [article.url, article])).values()].slice(0, 3);
+  const sources = selected.map(({ title, source, url, date }, index) => ({
+    id: `media-${index + 1}`, title, source, url, publishedAt: new Date(date).toISOString()
+  }));
+  const summary = sources.map((source, index) =>
+    `${source.title} (${source.source}, ${source.publishedAt}). ${selected[index].description} [${source.id}]`).join("\n");
+  return { ...research, sources, summary };
+}
+
 async function researchCountry(country, keywords, domains, kind, limit) {
   const official = kind === "official";
   const topic = official
@@ -528,8 +598,9 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
   const sources = new Map([...media.sources, ...official.sources].map((source) => [source.id, source]));
   const fields = { ...EMPTY_ANALYSIS, general: wikipediaSummary || EMPTY_ANALYSIS.general };
   const analysisSources = {};
-  const baseline = { fields, analysisSources };
-  if (!sources.size) return baseline;
+  const articleAnalyses = new Map();
+  const baseline = { fields, analysisSources, articleAnalyses };
+  if (!sources.size || !OPENAI_API_KEY || media.issue === "provider_quota" || official.issue === "provider_quota") return baseline;
 
   try {
     const parts = await openAIResponse({
@@ -539,10 +610,11 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
         "Use Wikipedia only for stable background and only use cited research paragraphs for current or bilateral claims.",
         "For each section provide concise prose and only evidence IDs that support that section. Use empty text and an empty source list if evidence is absent. Do not put IDs or links in the prose.",
         "Summarize the EU, United States and North Macedonia relationships independently. For the United States or North Macedonia itself, explicitly say the self-relationship does not apply.",
-        "For mediaAnalysis use independent media evidence or leave it empty. For confidenceNote distinguish agreement, missing coverage and uncertain claims. No invented details, dates, or scores."
+        "For mediaAnalysis use independent media evidence or leave it empty. For confidenceNote distinguish agreement, missing coverage and uncertain claims. No invented details, dates, or scores.",
+        "In articles, analyze each media source separately when the packet contains enough evidence about it. Give a brief summary, why it matters, and a caveat about what the reporting does not establish. Use only facts tied to that source and use an empty caveat when no specific limit is supported. Omit articles with insufficient evidence."
       ].join(" "),
       input: JSON.stringify({ country, wikipediaSummary, media: media.summary, official: official.summary, sources: [...sources.values()] }),
-      max_output_tokens: 1500,
+      max_output_tokens: 2100,
       text: { format: { type: "json_schema", name: "country_profile", strict: true, schema: synthesisSchema } }
     }, 8000);
     const result = JSON.parse(parts.map((part) => part.text).join(""));
@@ -555,6 +627,13 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
       fields[field] = section.text.trim();
       analysisSources[field] = cited.map((id) => sources.get(id));
     }
+    const articles = Array.isArray(result.articles) ? result.articles : [];
+    for (const article of articles) {
+      if (typeof article?.sourceId !== "string" || !article.sourceId.startsWith("media-") || !sources.has(article.sourceId)) continue;
+      const { summary, significance, caveat } = article;
+      if (typeof summary !== "string" || !summary.trim() || typeof significance !== "string" || !significance.trim()) continue;
+      articleAnalyses.set(article.sourceId, { summary, significance, caveat: typeof caveat === "string" ? caveat : "" });
+    }
     return baseline;
   } catch (err) {
     console.error("Country synthesis failed:", err.message);
@@ -566,7 +645,7 @@ async function generateCountryProfile(country) {
   const subject = country === "Macedonia" ? "North Macedonia" : country;
   const config = getCountryConfig(country);
   const emptyResearch = { sources: [], summary: "", issue: "provider_configuration" };
-  const [wikipediaSummary, media, official] = await Promise.all([
+  const [wikipediaSummary, searchedMedia, official] = await Promise.all([
     fetchWikipediaSummary(country),
     OPENAI_API_KEY
       ? researchCountry(subject, config.keywords, [...new Set([...config.mediaDomains, ...DEFAULT_MEDIA_DOMAINS])], "media", 3)
@@ -575,7 +654,8 @@ async function generateCountryProfile(country) {
       ? researchCountry(subject, config.keywords, [...new Set([...config.officialDomains, ...DEFAULT_OFFICIAL_DOMAINS, "mfa.gov.mk", "vlada.mk"])], "official", 8)
       : emptyResearch
   ]);
-  const { fields, analysisSources, issue, detail } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
+  const media = await mediaWithPublisherFallback(subject, searchedMedia);
+  const { fields, analysisSources, articleAnalyses, issue, detail } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official);
   if (country === "United States") fields.usa = "This profile covers the United States, so a bilateral relationship with itself does not apply.";
   if (country === "Macedonia") fields.mk = "This profile covers North Macedonia, so a bilateral relationship with itself does not apply.";
 
@@ -584,12 +664,12 @@ async function generateCountryProfile(country) {
     analysisSources[field]?.length ||
     (field === "usa" && country === "United States") ||
     (field === "mk" && country === "Macedonia"));
-  const status = ready && !analysisIssue ? "ready" : media.sources.length || official.sources.length ? "partial" : analysisIssue ? "unavailable" : "insufficient_sources";
+  const status = ready && !analysisIssue ? "ready" : Object.keys(analysisSources).length ? "partial" : analysisIssue ? "unavailable" : "insufficient_sources";
 
   return {
     country,
     ...fields,
-    news: media.sources.map(({ title, source, url }) => ({ title, source, link: url })),
+    news: media.sources.map(({ id, title, source, url, publishedAt }) => ({ title, source, link: url, publishedAt, analysis: articleAnalyses.get(id) })),
     officialSources: official.sources,
     analysisSources,
     analysisStatus: status,
@@ -636,7 +716,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.2.3"
+    version: "10.2.4"
   });
 });
 
