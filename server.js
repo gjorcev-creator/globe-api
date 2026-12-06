@@ -422,11 +422,13 @@ function providerIssue(error) {
 
 function providerErrorDetail(error) {
   const valid = (value) => typeof value === "string" && /^[a-z0-9_.\[\]-]{1,70}$/i.test(value);
-  if (error.status !== 400 && error.status !== 404) return undefined;
+  if (!([400, 404, 429].includes(error.status))) return undefined;
   return {
     status: error.status,
     code: valid(error.code) ? error.code : undefined,
-    parameter: valid(error.parameter) ? error.parameter : undefined
+    parameter: valid(error.parameter) ? error.parameter : undefined,
+    retryAfter: typeof error.retryAfter === "string" && /^\d{1,6}$/.test(error.retryAfter)
+      ? Number(error.retryAfter) : undefined
   };
 }
 
@@ -445,8 +447,9 @@ async function openAIResponse(options, timeoutMs) {
     const body = await response.json().catch(() => null);
     throw Object.assign(new Error(`OpenAI HTTP ${response.status}`), {
       status: response.status,
-      code: body?.error?.code,
-      parameter: body?.error?.param
+      code: body?.error?.code || body?.error?.type,
+      parameter: body?.error?.param,
+      retryAfter: response.headers?.get("retry-after")
     });
   }
   const data = await response.json();
@@ -716,7 +719,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.2.4"
+    version: "10.2.5"
   });
 });
 
