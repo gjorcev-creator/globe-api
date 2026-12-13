@@ -5,6 +5,7 @@ const countryNames = require("./country-names.json");
 const { fetchPublishedTrade } = require("./trade");
 const { governmentDomains, statisticsDomains, isPartnerStatistics } = require("./bilateral-sources");
 const { fetchPartnerTrade } = require("./partner-trade");
+const { verifyMeetingEvidence } = require("./meeting-evidence");
 
 const fetch = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
@@ -426,6 +427,7 @@ function briefSchema(properties) {
 
 const meetingSchema = briefSchema({
   date: briefText, counterpart: briefText, mkRepresentatives: briefSourceIds, counterpartRepresentatives: briefSourceIds,
+  mkLeaderName: briefText, counterpartLeaderName: briefText, evidenceQuote: briefText,
   counterpartCapacity: { type: "string", enum: ["national_government", "european_union", "other"] },
   thirdPartyRepresentatives: briefSourceIds, discussion: briefText, sourceIds: briefSourceIds
 });
@@ -674,9 +676,13 @@ function buildBilateralBrief(result, sources, country, publishedTrade, officialP
       rows(row.mkRepresentatives).some(text) && rows(row.counterpartRepresentatives).some(text) &&
       !rows(row.mkRepresentatives).some((person) => EU_OFFICE.test(person)) &&
       (requiredCapacity === "european_union" || !rows(row.counterpartRepresentatives).some((person) => EU_OFFICE.test(person)));
-  }).map(({ date, mkRepresentatives, counterpartRepresentatives, discussion, sources: citations }) => ({
-    date, participants: `${mkRepresentatives.join(", ")} · ${counterpartRepresentatives.join(", ")}`, discussion, sources: citations
-  })).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+  }).map(({ date, mkRepresentatives, counterpartRepresentatives, mkLeaderName, counterpartLeaderName, evidenceQuote, discussion, sources: citations }) => {
+    const representative = (people, name) => people.find((person) => name && person.toLowerCase().includes(name.toLowerCase())) || name || people[0];
+    return {
+      date, participants: `${representative(mkRepresentatives, mkLeaderName)} · ${representative(counterpartRepresentatives, counterpartLeaderName)}`,
+      mkLeaderName, counterpartLeaderName, evidenceQuote, discussion, sources: citations
+    };
+  }).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
 
   function tradeDirection(value) {
     const direction = withSources(value, (source) => source.id.startsWith("trade-") && isPartnerStatistics(source, country));
@@ -724,7 +730,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
         "For mediaAnalysis use independent media evidence or leave it empty. For confidenceNote distinguish agreement, missing coverage and uncertain claims. No invented details, dates, or scores.",
         "In articles, analyze each media source separately when the packet contains enough evidence about it. Give a brief summary, why it matters, and a caveat about what the reporting does not establish. Use only facts tied to that source and use an empty caveat when no specific limit is supported. Omit articles with insufficient evidence.",
         "Reminder and talkingPoints are exclusively about North Macedonia and the exact country named in the input, including the counterpart string on every meeting, diaspora entry and talking point. Don't substitute other countries, international organizations or regional totals. Leave the bilateral fields empty for North Macedonia's own profile.",
-        "Meetings must be confirmed direct meetings in the stated two-year window, with exact ISO dates and cited meetings-* evidence. Name representatives with their official roles. Their counterpartCapacity must be national_government for a country or european_union when the profile itself is the European Union. A confirmed bilateral on the sidelines of an event is allowed. Exclude group sessions and meetings with third-party government or institutional representatives acting as parties. A person serving an EU institution does not represent their nationality. Exclude EU officials from national profiles even if they are nationals of the country or the meeting took place there.",
+        "Meetings must be confirmed direct meetings in the stated two-year window, with exact ISO dates and cited meetings-* evidence. Provide the full names of the main representative on each side as stated in the source and a short exact quote in the original language that describes the meeting. Cite the individual official notice that includes the exact date and both names. Omit entries based on an index, diary, meeting schedule, treaty text, unnamed officials or a date inferred from a publication. Name representatives with their official roles. Their counterpartCapacity must be national_government for a country or european_union when the profile itself is the European Union. A confirmed bilateral on the sidelines of an event is allowed. Exclude group sessions and meetings with third-party government or institutional representatives acting as parties. A person serving an EU institution does not represent their nationality. Exclude EU officials from national profiles even if they are nationals of the country or the meeting took place there.",
         "Use only diaspora-* evidence for the latest dated population figures for persons from North Macedonia residing in the selected counterpart. Preserve the exact measure and never combine incompatible counts.",
         "Trade here is the selected partner’s own reported ranking, based only on trade-* evidence. Use the official full reporting year provided in tradeYear when present. Rank HS two-digit goods by value, with chapter codes. The exports field is the partner’s imports from North Macedonia, and imports is the partner’s exports to North Macedonia. Leave either direction empty if the rank, year or partner is unverified. The MAKStat figures are available as context but must not be copied as the partner ranking.",
         "Propose up to three distinct practical talking points between North Macedonia and the selected counterpart's national institutions, or EU institutions only for the European Union profile. Cite bilateral meetings, diaspora or national trade evidence only. Use those substantive facts to explain why a specific action or question matters for the two counterparts. Omit generic foreign policy and any issue framed primarily around a third country or institution."
@@ -751,6 +757,12 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
       articleAnalyses.set(article.sourceId, { summary, significance, caveat: typeof caveat === "string" ? caveat : "" });
     }
     const candidate = country === "North Macedonia" ? undefined : buildBilateralBrief(result, sources, country, publishedTrade, officialPartnerTrade);
+    if (candidate) {
+      candidate.reminder.meetings = await verifyMeetingEvidence(candidate.reminder.meetings, fetch);
+      const verifiedSources = new Set(candidate.reminder.meetings.flatMap((meeting) => meeting.sources.map(({ id }) => id)));
+      candidate.talkingPoints = candidate.talkingPoints.filter((point) =>
+        point.sources.every(({ id }) => !id.startsWith("meetings-") || verifiedSources.has(id)));
+    }
     const brief = candidate && (candidate.reminder.meetings.length || candidate.reminder.trade ||
       candidate.reminder.diaspora.length || candidate.talkingPoints.length) ? candidate : undefined;
     return { ...baseline, brief };
@@ -933,7 +945,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.5.1"
+    version: "10.5.2"
   });
 });
 
