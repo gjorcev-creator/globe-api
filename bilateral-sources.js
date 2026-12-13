@@ -102,4 +102,4 @@ function isPartnerStatistics(source, country) {
   return true;
 }
 
-module.exports = { governmentDomains, statisticsDomains, isPartnerStatistics };
+module.exports = { governmentDomains, statisticsDomains, isPartnerStatistics, matchesDomain };
