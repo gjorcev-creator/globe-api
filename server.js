@@ -16,7 +16,7 @@ const OPENAI_SEARCH_MODEL = process.env.OPENAI_SEARCH_MODEL || OPENAI_MODEL;
 const OPENAI_LEGACY_SEARCH_MODEL = process.env.OPENAI_LEGACY_SEARCH_MODEL || "gpt-4o-mini";
 const CACHE_MINUTES = Math.max(1, Number(process.env.ANALYSIS_CACHE_MINUTES) || 20);
 const SEARCH_TIMEOUT_MS = 38000;
-const SYNTHESIS_TIMEOUT_MS = 30000;
+const SYNTHESIS_TIMEOUT_MS = 42000;
 const RETAIN_ANALYSIS_MS = 7 * 24 * 60 * 60000;
 
 app.use(cors());
@@ -874,7 +874,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.4.1"
+    version: "10.4.2"
   });
 });
 
