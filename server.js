@@ -7,6 +7,7 @@ const { governmentDomains, statisticsDomains, isPartnerStatistics, matchesDomain
 const { fetchPartnerTrade } = require("./partner-trade");
 const { verifyMeetingEvidence } = require("./meeting-evidence");
 const { getPublishedDiaspora, isMacedonianDiasporaSource, macedonianSources, selectDiaspora } = require("./diaspora");
+const publishedPoliticalFindings = require("./political-findings");
 
 const fetch = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
@@ -625,6 +626,7 @@ const RESEARCH_TOPICS = {
   media: "recent independent coverage of this country’s diplomatic, political, security or economic developments. Prefer articles from the past 30 days and state their publication dates when confirmed.",
   meetings: "direct bilateral meetings between North Macedonia and the specified counterpart. Prioritize presidents, prime ministers, ministers and parliamentary leaders. Include the exact meeting date, national office or formal institutional capacity of each representative, and the publicly reported discussion.",
   diaspora: "a dated, exact count of residents of the selected country born in North Macedonia or holding its citizenship. First search the selected country's own statistical office or census. If it has no exact figure, search North Macedonia's State Statistical Office and official government releases explicitly about that destination. Distinguish country of birth, citizenship and any other official definition. Do not use regional or all-origin totals as a count for North Macedonia. Search local-language sources when helpful.",
+  priorities: "official bilateral positions and actions of the selected counterpart toward North Macedonia. Look for government commitments, agreements, stated priorities or practical projects. Keep each issue tied to the selected counterpart and North Macedonia. Identify the scope and date where available.",
   trade: "product rankings from the selected counterpart’s own statistical office or official foreign trade database. Use only merchandise trade with North Macedonia and a full calendar year. Find the top HS two-digit chapters by value for the counterpart’s imports from and exports to North Macedonia. Include the year, direction, rank, HS code, and values. Reject worldwide or regional trade figures unless the selected counterpart is the European Union itself. Do not infer the order from examples or aggregate totals."
 };
 
@@ -706,16 +708,18 @@ function buildBilateralBrief(result, sources, country, publishedTrade, officialP
   const exports = combineTradeRankings(publishedTrade?.exports, officialPartnerTrade?.exports || (partnerYear && tradeDirection(candidate.exports)));
   const imports = combineTradeRankings(publishedTrade?.imports, officialPartnerTrade?.imports || (partnerYear && tradeDirection(candidate.imports)));
   const diaspora = rows(result.diaspora).map((row) => withSources(row, ({ id }) => /^diaspora-\d+$/.test(id)))
-    .filter((row) => row && row.counterpart === country && yearValid(row.year) && Number.isSafeInteger(row.count) && row.count >= 0 && text(row.measure))
+    .filter((row) => row && row.counterpart === country && yearValid(row.year) && Number.isSafeInteger(row.count) && row.count >= 0 &&
+      text(row.measure) && /north macedonia|macedonian/i.test(row.measure) && row.measure.toLowerCase().includes(country.toLowerCase()))
     .map((row) => {
       const host = row.sources.filter((source) => isPartnerStatistics(source, country));
-      const macedonian = row.sources.filter(isMacedonianDiasporaSource);
+      const macedonian = row.sources.filter((source) => isMacedonianDiasporaSource(source) &&
+        !/citizens of other countries|foreign citizens residing in (?:north )?macedonia/i.test(source.title));
       return host.length ? { ...row, tier: "host", sources: host } :
         macedonian.length ? { ...row, tier: "macedonian", sources: macedonian } : null;
     }).filter(Boolean);
   const politicalDomains = governmentDomains(country, getCountryConfig(country).officialDomains);
   const supportsBilateralPriority = (source) => /^(?:meetings|diaspora|makstat)-/.test(source.id) ||
-    (source.id.startsWith("official-") && matchesDomain(source.url, politicalDomains)) ||
+    (/^(?:official|priorities)-/.test(source.id) && matchesDomain(source.url, politicalDomains)) ||
     (source.id.startsWith("trade-") && isPartnerStatistics(source, country));
   const priorities = rows(result.politicalPriorities)
     .map((row) => withSources(row, supportsBilateralPriority))
@@ -761,7 +765,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
         "In articles, analyze each media source separately when the packet contains enough evidence about it. Give a brief summary, why it matters, and a caveat about what the reporting does not establish. Use only facts tied to that source and use an empty caveat when no specific limit is supported. Omit articles with insufficient evidence.",
         "Reminder and talkingPoints are exclusively about North Macedonia and the exact country named in the input, including the counterpart string on every meeting, diaspora entry and talking point. Don't substitute other countries, international organizations or regional totals. Leave the bilateral fields empty for North Macedonia's own profile.",
         "Meetings must be confirmed direct meetings in the stated two-year window, with exact ISO dates and cited meetings-* evidence. Provide the full names of the main representative on each side as stated in the source and a short exact quote in the original language that describes the meeting. Cite the individual official notice that includes the exact date and both names. Omit entries based on an index, diary, meeting schedule, treaty text, unnamed officials or a date inferred from a publication. Name representatives with their official roles. Their counterpartCapacity must be national_government for a country or european_union when the profile itself is the European Union. A confirmed bilateral on the sidelines of an event is allowed. Exclude group sessions and meetings with third-party government or institutional representatives acting as parties. A person serving an EU institution does not represent their nationality. Exclude EU officials from national profiles even if they are nationals of the country or the meeting took place there.",
-        "Use only diaspora-* research citations for exact dated population figures for persons from North Macedonia residing in the selected counterpart. Prefer the destination’s national statistics or census, then specific Macedonian official sources. Preserve the exact measure, never combine incompatible counts, and never use all-origin migration totals as a Macedonian diaspora count.",
+        "Use only diaspora-* research citations for exact dated population figures for persons from North Macedonia residing in the selected counterpart. Prefer the destination’s national statistics or census, then specific Macedonian official sources. In the measure explicitly name both origin North Macedonia and the selected destination and explain whether the count uses citizenship or birthplace. Copy the exact value with no rounding. Exclude the reverse flow, including foreign citizens in North Macedonia. Never combine incompatible counts or use all-origin totals as a diaspora count.",
         "Trade here is the selected partner’s own reported ranking, based only on trade-* evidence. Use the official full reporting year provided in tradeYear when present. Rank HS two-digit goods by value, with chapter codes. The exports field is the partner’s imports from North Macedonia, and imports is the partner’s exports to North Macedonia. Leave either direction empty if the rank, year or partner is unverified. The MAKStat figures are available as context but must not be copied as the partner ranking.",
         `For politicalPriorities in Reminder use these priority keys in this order: ${Object.entries(politicalPriorities).map(([key, label]) => `${key} (${label})`).join(", ")}. Include one concise sourced assessment per relevant priority. Explain the selected partner’s concrete political position, influence, opportunity or next step. Distinguish evidence of existing support from a possible request. The Bulgarian priority concerns the rights of Macedonians in Bulgaria, and the US/UK priority concerns North Macedonia’s strategic relationships. For other partners include those priorities only if there is a documented role for the selected partner. Omit priorities with no meaningful documented connection; do not invent a stance.`,
         "Propose up to three distinct practical talking points between North Macedonia and the selected counterpart's national institutions, or EU institutions only for the European Union profile. Build on the sourced priority findings with specific questions or actions for both institutions. Omit generic foreign policy."
@@ -827,7 +831,9 @@ async function generateCountryProfile(country) {
   const meetingScope = country === "European Union"
     ? "The counterpart must act for an EU institution, without substituting meetings with a member state."
     : `The counterpart must act officially for the national government of ${subject}. Exclude EU officials, joint EU delegations and multilateral sessions. A separately confirmed bilateral meeting on the sidelines of an event is valid.`;
-  const [wikipediaSummary, searchedMedia, official, diaspora, meetings, publishedTrade, partnerTrade, publishedDiaspora] = await Promise.all([
+  const nationalDomains = governmentDomains(subject, config.officialDomains);
+  const verifiedPriorities = Object.hasOwn(publishedPoliticalFindings, country) ? publishedPoliticalFindings[country] : [];
+  const [wikipediaSummary, searchedMedia, official, diaspora, meetings, publishedTrade, partnerTrade, publishedDiaspora, politicalResearch] = await Promise.all([
     fetchWikipediaSummary(country),
     OPENAI_API_KEY
       ? researchCountry(subject, config.keywords, [...new Set([...config.mediaDomains, ...DEFAULT_MEDIA_DOMAINS])], "media", 3)
@@ -837,8 +843,10 @@ async function generateCountryProfile(country) {
         "Where relevant, include the selected partner’s official position or concrete bilateral action concerning North Macedonia's EU integration, investment, exports, international legal or multilateral support, Macedonians in Bulgaria, or strategic engagement with the United States and United Kingdom.")
       : emptyResearch,
     researchBilateral ? researchCountry(subject, [subject, "North Macedonia"], [...partnerStatistics, ...macedonianSources], "diaspora", 5) : noBilateralResearch,
-    researchBilateral ? researchCountry(subject, [subject, "North Macedonia"], governmentDomains(subject, config.officialDomains), "meetings", 5, meetingScope) : noBilateralResearch,
-    publishedTradeRequest, partnerTradeRequest, getPublishedDiaspora(country, fetch)
+    researchBilateral ? researchCountry(subject, [subject, "North Macedonia"], nationalDomains, "meetings", 5, meetingScope) : noBilateralResearch,
+    publishedTradeRequest, partnerTradeRequest, getPublishedDiaspora(country, fetch),
+    researchBilateral ? researchCountry(subject, [subject, "North Macedonia"], nationalDomains, "priorities", 6,
+      `Search in this order: ${Object.values(politicalPriorities).join("; ")}. Include a priority only where the selected counterpart has a documented role.`) : noBilateralResearch
   ]);
   const media = await mediaWithPublisherFallback(subject, searchedMedia);
   const bilateralIssue = [diaspora, meetings, partnerTrade].find((packet) => packet.issue);
@@ -847,15 +855,17 @@ async function generateCountryProfile(country) {
     `North Macedonia's State Statistical Office, ${sources[0].id === "makstat-exports" ? "exports to" : "imports from"} ${subject}, ${year}: ${products.join(", ")}. [${sources[0].id}]`);
   const diasporaSummary = publishedDiaspora.records.map(({ year, count, measure, sources }) =>
     `${measure} (${year}): ${count}. [${sources[0].id}]`);
+  const prioritySummary = verifiedPriorities.map(({ text, sources }) => `${text} [${sources[0].id}]`);
+  const prioritySources = new Map([...politicalResearch.sources, ...verifiedPriorities.flatMap(({ sources }) => sources)].map((source) => [source.id, source]));
   const bilateral = {
     issue: bilateralIssue?.issue,
     detail: bilateralIssue?.detail,
-    sources: [...diaspora.sources, ...meetings.sources, ...partnerTrade.sources, ...officialTrade.flatMap((direction) => direction.sources),
+    sources: [...diaspora.sources, ...meetings.sources, ...partnerTrade.sources, ...prioritySources.values(), ...officialTrade.flatMap((direction) => direction.sources),
       ...publishedDiaspora.records.flatMap((record) => record.sources)],
-    summary: [diaspora.summary, meetings.summary, partnerTrade.summary, ...publishedSummary, ...diasporaSummary].filter(Boolean).join("\n")
+    summary: [diaspora.summary, meetings.summary, partnerTrade.summary, politicalResearch.summary, ...prioritySummary, ...publishedSummary, ...diasporaSummary].filter(Boolean).join("\n")
   };
   const { fields, analysisSources, articleAnalyses, issue, detail, brief: researchedBrief } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official, bilateral, publishedTrade, partnerTrade.rankings);
-  const brief = researchedBrief || (publishedTrade || publishedDiaspora.records.length || publishedDiaspora.context ? {
+  const brief = researchedBrief || (publishedTrade || publishedDiaspora.records.length || publishedDiaspora.context || verifiedPriorities.length ? {
     reminder: { meetings: [], politicalPriorities: [], diaspora: [], trade: publishedTrade ? {
       year: publishedTrade.year, exports: combineTradeRankings(publishedTrade.exports, partnerTrade.rankings?.exports),
       imports: combineTradeRankings(publishedTrade.imports, partnerTrade.rankings?.imports)
@@ -863,8 +873,16 @@ async function generateCountryProfile(country) {
     talkingPoints: []
   } : undefined);
   if (brief) {
-    brief.reminder.diaspora = selectDiaspora([...publishedDiaspora.records, ...brief.reminder.diaspora]);
+    const prepared = publishedDiaspora.records;
+    const researched = brief.reminder.diaspora.filter(({ tier, year }) =>
+      !prepared.some((record) => record.tier === tier && tier !== "international" && record.year >= year));
+    brief.reminder.diaspora = selectDiaspora([...prepared, ...researched]);
     if (!brief.reminder.diaspora.length && publishedDiaspora.context) brief.reminder.diasporaContext = publishedDiaspora.context;
+    const findings = new Map([...brief.reminder.politicalPriorities, ...verifiedPriorities].map((finding) => [finding.priority, finding]));
+    brief.reminder.politicalPriorities = Object.entries(politicalPriorities).flatMap(([priority, title]) => {
+      const finding = findings.get(priority);
+      return finding ? [{ ...finding, title }] : [];
+    });
   }
   const selfRelationship = { "European Union": "eu", "United States": "usa", Macedonia: "mk" }[country];
   if (selfRelationship) {
@@ -991,7 +1009,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.6.0"
+    version: "10.6.1"
   });
 });
 

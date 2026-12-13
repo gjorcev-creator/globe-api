@@ -22,6 +22,17 @@ const officialCensus = {
     }]
   }
 };
+const macedonianMigrationProfile = {
+  France: {
+    counterpart: "France", year: 2020, count: 5330, tier: "macedonian",
+    measure: "Citizens of North Macedonia recorded in France in the migration profile’s Eurostat-based series",
+    sources: [{
+      id: "diaspora-mk-france", title: "Migration in North Macedonia: A Country Profile 2021 · Table 26",
+      url: "https://www.stat.gov.mk/publikacii/2023/MP_profil_2021_en.pdf#page=58",
+      source: "stat.gov.mk"
+    }]
+  }
+};
 
 function isMacedonianDiasporaSource(source) {
   const { hostname } = new URL(source.url);
@@ -94,6 +105,8 @@ async function getWorldBankContext(country, fetch) {
 async function getPublishedDiaspora(country, fetch) {
   const census = officialCensus[country];
   if (census) return { records: [census], context: null };
+  const migrationProfile = macedonianMigrationProfile[country];
+  if (migrationProfile) return { records: [migrationProfile], context: null };
   if (country === "Macedonia") return { records: [], context: null };
 
   const exact = await getEurostatPopulation(country, "MK", fetch);
