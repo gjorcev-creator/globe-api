@@ -116,15 +116,6 @@ const countryConfig = {
       "Mickoski",
       "Ohrid"
     ],
-    mediaDomains: [
-      "reuters.com",
-      "apnews.com",
-      "bbc.com",
-      "dw.com",
-      "euronews.com",
-      "politico.eu",
-      "nytimes.com"
-    ],
     officialDomains: [
       "mfa.gov.mk",
       "vlada.mk",
@@ -576,31 +567,78 @@ const publisherFeeds = [
   { name: "The Guardian", url: "https://www.theguardian.com/world/rss", domains: ["theguardian.com"] },
   { name: "France 24", url: "https://www.france24.com/en/rss", domains: ["france24.com"] }
 ];
+const macedoniaFeed = { name: "TIME.mk", url: "https://time.mk/rss/makedonija", domains: ["time.mk"] };
 const rssParser = new RssParser();
 let rssCache;
+let macedoniaNewsCache;
+
+async function readPublisherFeed(publisher) {
+  try {
+    const response = await fetch(publisher.url, { signal: AbortSignal.timeout(4500) });
+    if (!response.ok) return [];
+    const feed = await rssParser.parseString(await response.text());
+    return feed.items.slice(0, 60).flatMap((item) => {
+      const date = Date.parse(item.isoDate || item.pubDate);
+      const source = citationSource({ type: "url_citation", title: item.title, url: item.link }, publisher.domains);
+      if (!source || !Number.isFinite(date) || date > Date.now() || Date.now() - date > 30 * 86400000) return [];
+      return [{ ...source, source: publisher.name, date, description: (item.contentSnippet || "").slice(0, 450) }];
+    });
+  } catch (error) {
+    console.error(`News feed unavailable (${publisher.name}):`, error.name);
+    return [];
+  }
+}
 
 function getPublisherArticles() {
   if (rssCache?.expiresAt > Date.now()) return rssCache.articles;
-
-  const articles = Promise.all(publisherFeeds.map(async (publisher) => {
-    try {
-      const response = await fetch(publisher.url, { signal: AbortSignal.timeout(4500) });
-      if (!response.ok) return [];
-      const feed = await rssParser.parseString(await response.text());
-      return feed.items.slice(0, 60).flatMap((item) => {
-        const date = Date.parse(item.isoDate || item.pubDate);
-        const source = citationSource({ type: "url_citation", title: item.title, url: item.link }, publisher.domains);
-        if (!source || !Number.isFinite(date) || date > Date.now() || Date.now() - date > 30 * 86400000) return [];
-        return [{ ...source, source: publisher.name, date, description: (item.contentSnippet || "").slice(0, 450) }];
-      });
-    } catch (error) {
-      console.error(`News feed unavailable (${publisher.name}):`, error.name);
-      return [];
-    }
-  })).then((items) => items.flat());
-
+  const articles = Promise.all(publisherFeeds.map(readPublisherFeed)).then((items) => items.flat());
   rssCache = { expiresAt: Date.now() + 5 * 60000, articles };
   return articles;
+}
+
+function mediaFromArticles(articles) {
+  const sources = articles.map(({ title, source, url, date }, index) => ({
+    id: `media-${index + 1}`, title, source, url, publishedAt: new Date(date).toISOString()
+  }));
+  const summary = sources.map((source, index) =>
+    `${source.title} (${source.source}, ${source.publishedAt}). ${articles[index].description} [${source.id}]`).join("\n");
+  return { sources, summary };
+}
+
+async function timeSummary(article) {
+  try {
+    const response = await fetch(article.url, { redirect: "error", signal: AbortSignal.timeout(3500), size: 512000 });
+    if (!response.ok) return article.description;
+    const html = await response.text();
+    const description = html.match(/<meta\s+property="og:description"\s+content="([^"]*)"/i)?.[1]?.trim();
+    return description?.slice(0, 450) || article.description;
+  } catch {
+    return article.description;
+  }
+}
+
+function getMacedoniaMedia() {
+  if (macedoniaNewsCache?.expiresAt > Date.now()) return macedoniaNewsCache.media;
+  const media = (async () => {
+    const items = (await readPublisherFeed(macedoniaFeed)).filter(({ url }) => /^\/c\/[a-f\d]+\/[^/]+\.html$/i.test(new URL(url).pathname));
+    const selected = [...new Map(items.map((article) => [article.url, article])).values()].slice(0, 3);
+    if (!selected.length) {
+      macedoniaNewsCache.expiresAt = Date.now() + 60000;
+      return { sources: [], summary: "", issue: "news_unavailable" };
+    }
+    const articles = await Promise.all(selected.map(async (article) => {
+      const separator = article.title.lastIndexOf(" | ");
+      return {
+        ...article,
+        title: separator > 0 ? article.title.slice(0, separator) : article.title,
+        source: separator > 0 ? `${macedoniaFeed.name} · ${article.title.slice(separator + 3).trim()}` : macedoniaFeed.name,
+        description: await timeSummary(article)
+      };
+    }));
+    return mediaFromArticles(articles);
+  })();
+  macedoniaNewsCache = { expiresAt: Date.now() + 5 * 60000, media };
+  return media;
 }
 
 async function mediaWithPublisherFallback(country, research) {
@@ -609,8 +647,7 @@ async function mediaWithPublisherFallback(country, research) {
   const countryNames = {
     France: /\b(?:France|French)\b/i,
     "European Union": /\bEU\b|\b(?:European Union|European Commission|European Council|European Parliament)\b/i,
-    "United States": /\bUnited States\b|\bU\.S\.(?=\W|$)|\bUS\b/,
-    "North Macedonia": /\b(?:North Macedonia|Macedonian)\b/i
+    "United States": /\bUnited States\b|\bU\.S\.(?=\W|$)|\bUS\b/
   };
   const escaped = country.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&");
   const matches = countryNames[country] || new RegExp(`\\b${escaped}\\b`, "i");
@@ -618,12 +655,7 @@ async function mediaWithPublisherFallback(country, research) {
     .filter((item) => matches.test(`${item.title} ${item.description}`))
     .sort((a, b) => b.date - a.date);
   const selected = [...new Map(articles.map((article) => [article.url, article])).values()].slice(0, 3);
-  const sources = selected.map(({ title, source, url, date }, index) => ({
-    id: `media-${index + 1}`, title, source, url, publishedAt: new Date(date).toISOString()
-  }));
-  const summary = sources.map((source, index) =>
-    `${source.title} (${source.source}, ${source.publishedAt}). ${selected[index].description} [${source.id}]`).join("\n");
-  return { ...research, sources, summary };
+  return { ...research, ...mediaFromArticles(selected) };
 }
 
 const RESEARCH_TOPICS = {
@@ -866,7 +898,7 @@ async function generateCountryProfile(country) {
   const verifiedPriorities = Object.hasOwn(publishedPoliticalFindings, country) ? publishedPoliticalFindings[country] : [];
   const [wikipediaSummary, searchedMedia, official, diaspora, meetings, publishedTrade, partnerTrade, publishedDiaspora, politicalResearch] = await Promise.all([
     fetchWikipediaSummary(country),
-    OPENAI_API_KEY
+    country === "Macedonia" ? getMacedoniaMedia() : OPENAI_API_KEY
       ? researchCountry(subject, config.keywords, [...new Set([...config.mediaDomains, ...DEFAULT_MEDIA_DOMAINS])], "media", 3)
       : emptyResearch,
     OPENAI_API_KEY
@@ -880,7 +912,7 @@ async function generateCountryProfile(country) {
     researchBilateral ? researchCountry(subject, [subject, "North Macedonia"], nationalDomains, "priorities", 6,
       `Search in this order: ${Object.values(politicalPriorities).join("; ")}. Include a priority only where the selected counterpart has a documented role.`) : noBilateralResearch
   ]);
-  const media = await mediaWithPublisherFallback(subject, searchedMedia);
+  const media = country === "Macedonia" ? searchedMedia : await mediaWithPublisherFallback(subject, searchedMedia);
   const bilateralIssue = [diaspora, meetings, partnerTrade].find((packet) => packet.issue);
   const officialTrade = [publishedTrade?.exports, publishedTrade?.imports].filter(Boolean);
   const publishedSummary = officialTrade.map(({ year, products, sources }) =>
@@ -1041,7 +1073,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.7.0"
+    version: "10.7.1"
   });
 });
 
