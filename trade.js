@@ -3,7 +3,6 @@ const partnerCodes = require("./trade-partners.json");
 const makStat = "https://makstat.stat.gov.mk/PXWeb";
 const tradeFolder = "MakStat/NadvoresnaTrgovija/DetalniPod/DetKumHS/ZemjiHS";
 const tradeApi = `${makStat}/api/v1/en/${tradeFolder}`;
-const dimensions = ["Назив на код", "Земја", "Варијабла"];
 let catalogue;
 
 async function requestTable(url, fetch, options) {
@@ -31,6 +30,7 @@ async function getAnnualTables(fetch) {
 }
 
 async function getRanking(fetch, table, partner, year, direction) {
+  const dimensions = ["Назив на код", "Земја", direction === "imports" ? "Варијабли" : "Варијабла"];
   const values = [["all", "*"], ["item", partner], ["item", "2"]];
   const query = dimensions.map((code, index) => ({
     code, selection: { filter: values[index][0], values: [values[index][1]] }

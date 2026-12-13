@@ -4,6 +4,7 @@ const RssParser = require("rss-parser");
 const countryNames = require("./country-names.json");
 const { fetchPublishedTrade } = require("./trade");
 const { governmentDomains, statisticsDomains, isPartnerStatistics } = require("./bilateral-sources");
+const { fetchPartnerTrade } = require("./partner-trade");
 
 const fetch = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
@@ -607,7 +608,7 @@ async function mediaWithPublisherFallback(country, research) {
 const RESEARCH_TOPICS = {
   official: "official statements or fact sheets on this country's relations with the EU, United States and North Macedonia, and significant current diplomatic developments. Search for each relationship, and include older official background only when it fills a gap; give its date.",
   media: "recent independent coverage of this country’s diplomatic, political, security or economic developments. Prefer articles from the past 30 days and state their publication dates when confirmed.",
-  meetings: "direct bilateral meetings between North Macedonia and the specified counterpart. Include the exact meeting date, national office or formal institutional capacity of each representative, and the publicly reported discussion.",
+  meetings: "direct bilateral meetings between North Macedonia and the specified counterpart. Prioritize presidents, prime ministers, ministers and parliamentary leaders. Include the exact meeting date, national office or formal institutional capacity of each representative, and the publicly reported discussion.",
   diaspora: "dated official diaspora counts for people from North Macedonia living in the specified counterpart only. Identify the exact definition and exclude neighboring countries, EU-wide totals for a member state, and people from other countries.",
   trade: "product rankings from the selected counterpart’s own statistical office or official foreign trade database. Use only merchandise trade with North Macedonia and a full calendar year. Find the top HS two-digit chapters by value for the counterpart’s imports from and exports to North Macedonia. Include the year, direction, rank, HS code, and values. Reject worldwide or regional trade figures unless the selected counterpart is the European Union itself. Do not infer the order from examples or aggregate totals."
 };
@@ -652,7 +653,7 @@ async function researchCountry(country, keywords, domains, kind, limit, focus = 
 
 const EU_OFFICE = /\b(?:European (?:Commission(?:er)?|Council|Parliament|External Action Service|Union (?:representative|delegation|ambassador))|EU (?:Commissioner|representative|delegation|ambassador|envoy|official|Council)|EEAS|High Representative (?:of the Union|for Foreign Affairs))\b/i;
 
-function buildBilateralBrief(result, sources, country, publishedTrade) {
+function buildBilateralBrief(result, sources, country, publishedTrade, officialPartnerTrade) {
   const { start, end } = meetingWindow();
   const text = (value) => typeof value === "string" && value.trim();
   const yearValid = (year) => Number.isInteger(year) && year >= 1900 && year <= Number(end.slice(0, 4));
@@ -684,8 +685,8 @@ function buildBilateralBrief(result, sources, country, publishedTrade) {
   }
   const candidate = result.trade;
   const partnerYear = yearValid(candidate?.year) && (!publishedTrade || publishedTrade.year === candidate.year) ? candidate.year : null;
-  const exports = combineTradeRankings(publishedTrade?.exports, partnerYear && tradeDirection(candidate.exports));
-  const imports = combineTradeRankings(publishedTrade?.imports, partnerYear && tradeDirection(candidate.imports));
+  const exports = combineTradeRankings(publishedTrade?.exports, officialPartnerTrade?.exports || (partnerYear && tradeDirection(candidate.exports)));
+  const imports = combineTradeRankings(publishedTrade?.imports, officialPartnerTrade?.imports || (partnerYear && tradeDirection(candidate.imports)));
   const diaspora = rows(result.diaspora).map((row) => withSources(row, ({ id }) => id.startsWith("diaspora-")))
     .filter((row) => row && row.counterpart === country && yearValid(row.year) && Number.isSafeInteger(row.count) && row.count >= 0 && text(row.measure)).slice(0, 3);
   const talkingPoints = rows(result.talkingPoints).map((row) => withSources(row,
@@ -694,7 +695,7 @@ function buildBilateralBrief(result, sources, country, publishedTrade) {
       text(row.counterpartInstitution) && (requiredCapacity === "european_union" || !EU_OFFICE.test(row.counterpartInstitution)));
 
   return {
-    reminder: { meetings, trade: exports || imports ? { year: publishedTrade?.year || partnerYear, exports, imports } : null, diaspora },
+    reminder: { meetings, trade: exports || imports ? { year: publishedTrade?.year || officialPartnerTrade?.year || partnerYear, exports, imports } : null, diaspora },
     talkingPoints: [...new Map(talkingPoints.map((point) => [point.title.trim().toLowerCase(), point])).values()].slice(0, 3)
   };
 }
@@ -704,7 +705,7 @@ function combineTradeRankings(macedonia, partner) {
   return { ...(macedonia || partner), reporters: { macedonia: macedonia || null, partner: partner || null } };
 }
 
-async function synthesizeCountryProfile(country, wikipediaSummary, media, official, bilateral, publishedTrade) {
+async function synthesizeCountryProfile(country, wikipediaSummary, media, official, bilateral, publishedTrade, officialPartnerTrade) {
   const sources = new Map([...media.sources, ...official.sources, ...bilateral.sources].map((source) => [source.id, source]));
   const fields = { ...EMPTY_ANALYSIS, general: wikipediaSummary || EMPTY_ANALYSIS.general };
   const analysisSources = {};
@@ -749,7 +750,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
       if (typeof summary !== "string" || !summary.trim() || typeof significance !== "string" || !significance.trim()) continue;
       articleAnalyses.set(article.sourceId, { summary, significance, caveat: typeof caveat === "string" ? caveat : "" });
     }
-    const candidate = country === "North Macedonia" ? undefined : buildBilateralBrief(result, sources, country, publishedTrade);
+    const candidate = country === "North Macedonia" ? undefined : buildBilateralBrief(result, sources, country, publishedTrade, officialPartnerTrade);
     const brief = candidate && (candidate.reminder.meetings.length || candidate.reminder.trade ||
       candidate.reminder.diaspora.length || candidate.talkingPoints.length) ? candidate : undefined;
     return { ...baseline, brief };
@@ -767,9 +768,18 @@ async function generateCountryProfile(country) {
   const noBilateralResearch = { sources: [], summary: "" };
   const partnerStatistics = statisticsDomains(country);
   const publishedTradeRequest = fetchPublishedTrade(country, fetch);
-  const partnerTradeRequest = researchBilateral && partnerStatistics.length ? publishedTradeRequest.then((published) =>
-    researchCountry(subject, [subject, "North Macedonia"], partnerStatistics, "trade", 5,
-      published ? `Use reporting year ${published.year}.` : "Use the latest full calendar year with reliable bilateral figures.")) : noBilateralResearch;
+  const partnerTradeRequest = publishedTradeRequest.then(async (published) => {
+    const rankings = await fetchPartnerTrade(country, published?.year, fetch);
+    if (rankings?.exports && rankings.imports) {
+      const { year, exports, imports } = rankings;
+      return {
+        rankings, sources: [...exports.sources, ...imports.sources],
+        summary: `UK official merchandise trade (${year}) with North Macedonia. UK imports: ${exports.products.join(", ")} [${exports.sources[0].id}]. UK exports: ${imports.products.join(", ")} [${imports.sources[0].id}].`
+      };
+    }
+    return researchBilateral && partnerStatistics.length ? researchCountry(subject, [subject, "North Macedonia"], partnerStatistics, "trade", 5,
+      published ? `Use reporting year ${published.year}.` : "Use the latest full calendar year with reliable bilateral figures.") : noBilateralResearch;
+  });
   const meetingScope = country === "European Union"
     ? "The counterpart must act for an EU institution, without substituting meetings with a member state."
     : `The counterpart must act officially for the national government of ${subject}. Exclude EU officials, joint EU delegations and multilateral sessions. A separately confirmed bilateral meeting on the sidelines of an event is valid.`;
@@ -796,10 +806,11 @@ async function generateCountryProfile(country) {
     sources: [...diaspora.sources, ...meetings.sources, ...partnerTrade.sources, ...officialTrade.flatMap((direction) => direction.sources)],
     summary: [diaspora.summary, meetings.summary, partnerTrade.summary, ...publishedSummary].filter(Boolean).join("\n")
   };
-  const { fields, analysisSources, articleAnalyses, issue, detail, brief: researchedBrief } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official, bilateral, publishedTrade);
+  const { fields, analysisSources, articleAnalyses, issue, detail, brief: researchedBrief } = await synthesizeCountryProfile(subject, wikipediaSummary, media, official, bilateral, publishedTrade, partnerTrade.rankings);
   const brief = researchedBrief || (publishedTrade ? {
     reminder: { meetings: [], diaspora: [], trade: {
-      year: publishedTrade.year, exports: combineTradeRankings(publishedTrade.exports), imports: combineTradeRankings(publishedTrade.imports)
+      year: publishedTrade.year, exports: combineTradeRankings(publishedTrade.exports, partnerTrade.rankings?.exports),
+      imports: combineTradeRankings(publishedTrade.imports, partnerTrade.rankings?.imports)
     } },
     talkingPoints: []
   } : undefined);
@@ -859,6 +870,15 @@ function retainSourcedAnalysis(value, previous) {
     const meetings = older.meetings.filter((meeting) => meeting.date >= start);
     if (!reminder.meetings.length && meetings.length && keep("meetings")) reminder.meetings = meetings;
     if (!reminder.trade && older.trade && keep("trade")) reminder.trade = older.trade;
+    if (reminder.trade?.year === older.trade?.year && reminder.trade?.year) {
+      for (const direction of ["exports", "imports"]) {
+        const current = reminder.trade[direction]?.reporters;
+        const prior = older.trade[direction]?.reporters;
+        if (prior && ((!current?.macedonia && prior.macedonia) || (!current?.partner && prior.partner)) && keep("trade")) {
+          reminder.trade[direction] = combineTradeRankings(current?.macedonia || prior.macedonia, current?.partner || prior.partner);
+        }
+      }
+    }
     if (!reminder.diaspora.length && older.diaspora.length && keep("diaspora")) reminder.diaspora = older.diaspora;
     const points = brief.talkingPoints || [];
     const talkingPoints = !points.length && previous.bilateralBrief.talkingPoints.length && keep("talkingPoints")
@@ -913,7 +933,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.5.0"
+    version: "10.5.1"
   });
 });
 
