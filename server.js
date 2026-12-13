@@ -669,6 +669,24 @@ async function researchCountry(country, keywords, domains, kind, limit, focus = 
 
 const EU_OFFICE = /\b(?:European (?:Commission(?:er)?|Council|Parliament|External Action Service|Union (?:representative|delegation|ambassador))|EU (?:Commissioner|representative|delegation|ambassador|envoy|official|Council)|EEAS|High Representative (?:of the Union|for Foreign Affairs))\b/i;
 
+function hasPriorityEvidence(row, country) {
+  if (!row?.sources.length) return false;
+  return row.sources.some(({ id, title, url }) => {
+    if (/^(?:makstat|trade)-/.test(id)) return ["investment", "exports"].includes(row.priority);
+    const reference = `${title} ${url}`.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+    if (!/macedon|makedon|македон|μακεδον/.test(reference)) return false;
+    if (row.priority === "exports") return /trade|commerce|export|echange|tregti|тргов|извоз/.test(reference);
+    if (row.priority === "us_uk_partnership") {
+      return ["United States", "United Kingdom"].includes(country) ||
+        /united.states|united.kingdom|u\.s\.|etats.unis|royaume.uni|british|american|сад|обединето/.test(reference);
+    }
+    if (row.priority === "international_support") {
+      return /nato|united nations|international (?:law|court|organi[sz]ation)|osce|prespa|council of europe|multilateral/.test(row.text.toLowerCase());
+    }
+    return true;
+  });
+}
+
 function buildBilateralBrief(result, sources, country, publishedTrade, officialPartnerTrade) {
   const { start, end } = meetingWindow();
   const text = (value) => typeof value === "string" && value.trim();
@@ -723,7 +741,7 @@ function buildBilateralBrief(result, sources, country, publishedTrade, officialP
     (source.id.startsWith("trade-") && isPartnerStatistics(source, country));
   const priorities = rows(result.politicalPriorities)
     .map((row) => withSources(row, supportsBilateralPriority))
-    .filter((row) => row && row.counterpart === country && Object.hasOwn(politicalPriorities, row.priority) && text(row.text));
+    .filter((row) => row && row.counterpart === country && Object.hasOwn(politicalPriorities, row.priority) && text(row.text) && hasPriorityEvidence(row, country));
   const talkingPoints = rows(result.talkingPoints).map((row) => withSources(row, supportsBilateralPriority))
     .filter((row) => row && row.counterpart === country && text(row.title) && text(row.rationale) && text(row.mkInstitution) &&
       text(row.counterpartInstitution) && (requiredCapacity === "european_union" || !EU_OFFICE.test(row.counterpartInstitution)));
@@ -1009,7 +1027,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.6.1"
+    version: "10.6.2"
   });
 });
 
