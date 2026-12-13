@@ -58,4 +58,4 @@ async function verifyMeetingEvidence(meetings, fetch) {
   return confirmed.filter(Boolean);
 }
 
-module.exports = { verifyMeetingEvidence };
+module.exports = { normalizeText, pageText, verifyMeetingEvidence };

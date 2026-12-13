@@ -1,0 +1,161 @@
+{
+  "title": "United Nations Department of Economic and Social Affairs, Population Division (2024) · International Migrant Stock 2024 · Table 1, destination and origin",
+  "officialUrl": "https://www.un.org/development/desa/pd/content/international-migrant-stock",
+  "workbook": "https://raw.githubusercontent.com/datasets/international-migrant-stock/2e52f9b607485c4a92ca5de1bf8327d7b775f55b/archive/undesa_pd_2024_ims_stock_by_sex_destination_and_origin.xlsx",
+  "license": "https://creativecommons.org/licenses/by/3.0/igo/",
+  "referenceDate": "2024-07-01",
+  "estimates": {
+    "AL": [
+      474,
+      "foreign-born"
+    ],
+    "AT": [
+      31837,
+      "foreign-born"
+    ],
+    "AU": [
+      48723,
+      "foreign-born"
+    ],
+    "BA": [
+      2722,
+      "imputed"
+    ],
+    "BE": [
+      2492,
+      "foreign-born"
+    ],
+    "BG": [
+      6345,
+      "foreign-born"
+    ],
+    "BO": [
+      15,
+      "foreign-born"
+    ],
+    "CA": [
+      10214,
+      "foreign-born"
+    ],
+    "CH": [
+      85065,
+      "foreign-born"
+    ],
+    "CR": [
+      37,
+      "foreign-born"
+    ],
+    "CY": [
+      19,
+      "foreign-born"
+    ],
+    "CZ": [
+      2311,
+      "foreign-born"
+    ],
+    "DE": [
+      147204,
+      "foreign-born"
+    ],
+    "DK": [
+      4426,
+      "foreign-born"
+    ],
+    "DO": [
+      28,
+      "foreign-born"
+    ],
+    "EE": [
+      19,
+      "foreign-born"
+    ],
+    "FI": [
+      250,
+      "foreign-born"
+    ],
+    "GR": [
+      2348,
+      "foreign-born"
+    ],
+    "HR": [
+      9014,
+      "foreign-born"
+    ],
+    "HU": [
+      355,
+      "foreign-born"
+    ],
+    "IS": [
+      127,
+      "foreign-born"
+    ],
+    "IT": [
+      67492,
+      "foreign-born"
+    ],
+    "LI": [
+      102,
+      "foreign-born"
+    ],
+    "LT": [
+      7,
+      "foreign-born"
+    ],
+    "LU": [
+      699,
+      "foreign-born"
+    ],
+    "LV": [
+      16,
+      "foreign-born"
+    ],
+    "ME": [
+      3302,
+      "foreign-born"
+    ],
+    "MN": [
+      2,
+      "foreign citizens"
+    ],
+    "MT": [
+      151,
+      "foreign-born"
+    ],
+    "NO": [
+      3260,
+      "foreign-born"
+    ],
+    "PL": [
+      308,
+      "foreign-born"
+    ],
+    "PT": [
+      349,
+      "foreign-born"
+    ],
+    "RO": [
+      0,
+      "foreign-born"
+    ],
+    "RS": [
+      34921,
+      "foreign-born"
+    ],
+    "SE": [
+      11796,
+      "foreign-born"
+    ],
+    "SI": [
+      21691,
+      "foreign-born"
+    ],
+    "SK": [
+      960,
+      "foreign-born"
+    ],
+    "TR": [
+      35535,
+      "foreign-born"
+    ]
+  }
+}
