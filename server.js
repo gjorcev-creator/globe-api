@@ -14,6 +14,9 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
 const OPENAI_SEARCH_MODEL = process.env.OPENAI_SEARCH_MODEL || OPENAI_MODEL;
 const OPENAI_LEGACY_SEARCH_MODEL = process.env.OPENAI_LEGACY_SEARCH_MODEL || "gpt-4o-mini";
 const CACHE_MINUTES = Math.max(1, Number(process.env.ANALYSIS_CACHE_MINUTES) || 20);
+const SEARCH_TIMEOUT_MS = 38000;
+const SYNTHESIS_TIMEOUT_MS = 30000;
+const RETAIN_ANALYSIS_MS = 7 * 24 * 60 * 60000;
 
 app.use(cors());
 app.use(express.json());
@@ -519,6 +522,7 @@ function citationSource(annotation, allowedDomains) {
 }
 
 async function searchWithOpenAI(request, domains) {
+  const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   try {
     return await openAIResponse({
       ...request,
@@ -526,14 +530,16 @@ async function searchWithOpenAI(request, domains) {
       tools: [{ type: "web_search", filters: { allowed_domains: domains }, search_context_size: "medium" }],
       tool_choice: "required",
       max_tool_calls: 3
-    }, 15500);
+    }, SEARCH_TIMEOUT_MS);
   } catch (err) {
     if (err.status !== 400 || err.parameter !== "tools") throw err;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new DOMException("Search timed out", "TimeoutError");
     return openAIResponse({
       ...request,
       model: OPENAI_LEGACY_SEARCH_MODEL,
       tools: [{ type: "web_search_preview", search_context_size: "medium" }]
-    }, 15500);
+    }, remaining);
   }
 }
 
@@ -695,7 +701,7 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
       input: JSON.stringify({ country, wikipediaSummary, media: media.summary, official: official.summary, bilateral: bilateral.summary, meetingWindow: meetingWindow(), sources: [...sources.values()] }),
       max_output_tokens: 3600,
       text: { format: { type: "json_schema", name: "country_profile", strict: true, schema: synthesisSchema } }
-    }, 12000);
+    }, SYNTHESIS_TIMEOUT_MS);
     const result = JSON.parse(parts.map((part) => part.text).join(""));
     for (const field of ANALYSIS_FIELDS) {
       const section = result[field];
@@ -713,7 +719,10 @@ async function synthesizeCountryProfile(country, wikipediaSummary, media, offici
       if (typeof summary !== "string" || !summary.trim() || typeof significance !== "string" || !significance.trim()) continue;
       articleAnalyses.set(article.sourceId, { summary, significance, caveat: typeof caveat === "string" ? caveat : "" });
     }
-    return { ...baseline, brief: country === "North Macedonia" ? undefined : buildBilateralBrief(result, sources) };
+    const candidate = country === "North Macedonia" ? undefined : buildBilateralBrief(result, sources);
+    const brief = candidate && (candidate.reminder.meetings.length || candidate.reminder.trade ||
+      candidate.reminder.diaspora.length || candidate.talkingPoints.length) ? candidate : undefined;
+    return { ...baseline, brief };
   } catch (err) {
     console.error("Country synthesis failed:", err.message);
     return { ...baseline, issue: providerIssue(err), detail: providerErrorDetail(err) };
@@ -744,8 +753,10 @@ async function generateCountryProfile(country) {
     delete analysisSources[selfRelationship];
   }
 
-  const analysisIssue = issue || media.issue || official.issue;
-  const ready = ANALYSIS_FIELDS.every((field) => field === selfRelationship || analysisSources[field]?.length);
+  const analysisIssue = issue || media.issue || official.issue || bilateral.issue;
+  const ready = ANALYSIS_FIELDS.every((field) => field === selfRelationship || analysisSources[field]?.length) &&
+    (country === "Macedonia" || (brief?.reminder.meetings.length && brief.reminder.trade?.exports &&
+      brief.reminder.trade.imports && brief.reminder.diaspora.length && brief.talkingPoints.length === 3));
   const status = ready && !analysisIssue ? "ready" : Object.keys(analysisSources).length ? "partial" : analysisIssue ? "unavailable" : "insufficient_sources";
 
   return {
@@ -768,23 +779,66 @@ async function generateCountryProfile(country) {
 const pendingProfiles = new Map();
 const MAX_PENDING_PROFILES = 4;
 
+function retainSourcedAnalysis(value, previous) {
+  if (!previous) return value;
+  const retained = {};
+  const keep = (section) => {
+    const timestamp = previous.retainedAnalysis?.[section] || previous.updatedAt;
+    if (!(Date.now() - Date.parse(timestamp) < RETAIN_ANALYSIS_MS)) return false;
+    retained[section] = timestamp;
+    return true;
+  };
+  for (const field of ANALYSIS_FIELDS) {
+    if (!value.analysisSources[field]?.length && previous.analysisSources[field]?.length && keep(field)) {
+      value[field] = previous[field];
+      value.analysisSources[field] = previous.analysisSources[field];
+    }
+  }
+  if (previous.bilateralBrief.status === "generated") {
+    const brief = value.bilateralBrief;
+    const reminder = brief.reminder || { meetings: [], trade: null, diaspora: [] };
+    const older = previous.bilateralBrief.reminder;
+    const { start } = meetingWindow();
+    const meetings = older.meetings.filter((meeting) => meeting.date >= start);
+    if (!reminder.meetings.length && meetings.length && keep("meetings")) reminder.meetings = meetings;
+    if (!reminder.trade && older.trade && keep("trade")) reminder.trade = older.trade;
+    if (!reminder.diaspora.length && older.diaspora.length && keep("diaspora")) reminder.diaspora = older.diaspora;
+    const points = brief.talkingPoints || [];
+    const talkingPoints = !points.length && previous.bilateralBrief.talkingPoints.length && keep("talkingPoints")
+      ? previous.bilateralBrief.talkingPoints : points;
+    if (reminder.meetings.length || reminder.trade || reminder.diaspora.length || talkingPoints.length) {
+      value.bilateralBrief = { status: "generated", reminder, talkingPoints };
+    }
+  }
+  if (Object.keys(retained).length) {
+    value.retainedAnalysis = retained;
+    value.analysisStatus = "partial";
+  }
+  return value;
+}
+
 async function buildCountryProfile(country) {
   const cacheKey = country.toLowerCase();
   const cached = cache.get(cacheKey);
   if (cached?.expiresAt > Date.now()) return cached.value;
 
   const pending = pendingProfiles.get(cacheKey);
-  if (pending) return pending;
-  if (pendingProfiles.size >= MAX_PENDING_PROFILES) return null;
+  const previous = cached?.value;
+  const canServePrevious = previous && Date.now() - Date.parse(previous.updatedAt) < RETAIN_ANALYSIS_MS &&
+    (Object.keys(previous.analysisSources).length || previous.bilateralBrief.status === "generated");
+  const saved = canServePrevious ? { ...previous, refreshPending: true } : null;
+  if (pending) return saved || pending;
+  if (pendingProfiles.size >= MAX_PENDING_PROFILES) return saved;
 
-  const request = generateCountryProfile(country).then((value) => {
-    const fallbackMinutes = value.analysisStatus === "unavailable" ? 1 : 5;
-    const ttl = (value.analysisStatus === "ready" ? CACHE_MINUTES : fallbackMinutes) * 60000;
-    cache.set(cacheKey, { expiresAt: Date.now() + ttl, value });
+  const request = generateCountryProfile(country).then((fresh) => {
+    const value = retainSourcedAnalysis(fresh, previous);
+    const ttlMinutes = fresh.analysisIssue ? (value.analysisStatus === "unavailable" ? 1 : 5) : CACHE_MINUTES;
+    cache.set(cacheKey, { expiresAt: Date.now() + ttlMinutes * 60000, value });
     return value;
   }).finally(() => pendingProfiles.delete(cacheKey));
   pendingProfiles.set(cacheKey, request);
-  return request;
+  if (saved) request.catch((error) => console.error("Country refresh failed:", error.message));
+  return saved || request;
 }
 
 function countryNotes(country) {
@@ -802,7 +856,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.3.0"
+    version: "10.4.0"
   });
 });
 
