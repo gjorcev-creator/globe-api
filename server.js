@@ -12,6 +12,7 @@ const {
 } = require("./diaspora");
 const publishedPoliticalFindings = require("./political-findings");
 const { localizeProfile } = require("./profile-language");
+const countryCodes = require("./trade-partners.json");
 
 const fetch = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
@@ -358,34 +359,45 @@ function getCountryConfig(country) {
    WIKIPEDIA
 ========================= */
 
-async function fetchWikipediaSummary(country) {
-  const candidates = [country];
+const wikipediaCache = new Map();
+const macedonianCountryNames = new Intl.DisplayNames(["mk"], { type: "region" });
 
-  if (country === "Macedonia") {
-    candidates.unshift("North Macedonia");
-  }
-
-  for (const candidate of candidates) {
-    const url =
-      "https://en.wikipedia.org/api/rest_v1/page/summary/" +
-      encodeURIComponent(candidate);
-
+function wikipediaBackground(country, language) {
+  const key = `${language}:${country}`;
+  const cached = wikipediaCache.get(key);
+  if (cached?.expiresAt > Date.now()) return cached.promise;
+  const title = country === "Macedonia" ? (language === "mk" ? "Македонија" : "North Macedonia")
+    : language === "en" ? country
+    : country === "European Union" ? "Европска Унија"
+    : Object.hasOwn(countryCodes, country) ? macedonianCountryNames.of(countryCodes[country]) : null;
+  if (!title) return Promise.resolve(null);
+  const entry = { expiresAt: Infinity };
+  const wikipedia = `https://${language}.wikipedia.org`;
+  const article = encodeURIComponent(title.replaceAll(" ", "_"));
+  entry.promise = (async () => {
     try {
-      const res = await fetch(url, {
-        headers: { "User-Agent": "globe-api/10.2.0" },
-        signal: AbortSignal.timeout(3500)
+      const response = await fetch(`${wikipedia}/api/rest_v1/page/summary/${article}`, {
+        headers: { "User-Agent": "globe-api/10.9 (https://full-globe.vercel.app/)" },
+        signal: AbortSignal.timeout(2100)
       });
-
-      if (!res.ok) continue;
-
-      const data = await res.json();
-      if (typeof data?.extract === "string") return data.extract.slice(0, 2400);
-    } catch (err) {
-      console.error("Wikipedia fetch failed:", candidate, err.message);
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (data.type === "disambiguation" || typeof data.extract !== "string" || !data.extract.trim()) return null;
+      const text = country === "Macedonia" && language === "mk" ? "Македонија е држава во Југоисточна Европа." : data.extract.slice(0, 2400);
+      return { text, citation: { title: "Wikipedia", url: `${wikipedia}/wiki/${article}` } };
+    } catch {
+      return null;
     }
-  }
+  })().then((data) => {
+    entry.expiresAt = Date.now() + (data ? 1440 : 1) * 60000;
+    return data;
+  });
+  wikipediaCache.set(key, entry);
+  return entry.promise;
+}
 
-  return "";
+async function fetchWikipediaSummary(country) {
+  return (await wikipediaBackground(country, "en"))?.text || "";
 }
 
 const ANALYSIS_FIELDS = ["general", "eu", "usa", "mk", "mediaAnalysis", "confidenceNote"];
@@ -588,6 +600,7 @@ const publisherFeeds = [
 const macedoniaFeed = { name: "TIME.mk", url: "https://time.mk/rss/makedonija", domains: ["time.mk"] };
 const rssParser = new RssParser();
 let rssCache;
+let macedoniaHeadlinesCache;
 let macedoniaNewsCache;
 
 async function readPublisherFeed(publisher) {
@@ -635,28 +648,57 @@ async function timeSummary(article) {
   }
 }
 
-function getMacedoniaMedia() {
-  if (macedoniaNewsCache?.expiresAt > Date.now()) return macedoniaNewsCache.media;
-  const media = (async () => {
+function getMacedoniaHeadlines() {
+  if (macedoniaHeadlinesCache?.expiresAt > Date.now()) return macedoniaHeadlinesCache.promise;
+  const entry = { expiresAt: Infinity };
+  entry.promise = (async () => {
     const items = (await readPublisherFeed(macedoniaFeed)).filter(({ url }) => /^\/c\/[a-f\d]+\/[^/]+\.html$/i.test(new URL(url).pathname));
     const selected = [...new Map(items.map((article) => [article.url, article])).values()].slice(0, 3);
-    if (!selected.length) {
-      macedoniaNewsCache.expiresAt = Date.now() + 60000;
-      return { sources: [], summary: "", issue: "news_unavailable" };
-    }
-    const articles = await Promise.all(selected.map(async (article) => {
+    entry.expiresAt = Date.now() + (selected.length ? 5 : 1) * 60000;
+    return selected.map((article) => {
       const separator = article.title.lastIndexOf(" | ");
       return {
         ...article,
         title: separator > 0 ? article.title.slice(0, separator) : article.title,
-        source: separator > 0 ? `${macedoniaFeed.name} · ${article.title.slice(separator + 3).trim()}` : macedoniaFeed.name,
-        description: await timeSummary(article)
+        source: separator > 0 ? `${macedoniaFeed.name} · ${article.title.slice(separator + 3).trim()}` : macedoniaFeed.name
       };
-    }));
-    return mediaFromArticles(articles);
+    });
   })();
-  macedoniaNewsCache = { expiresAt: Date.now() + 5 * 60000, media };
+  macedoniaHeadlinesCache = entry;
+  return entry.promise;
+}
+
+function getMacedoniaMedia() {
+  const headlines = getMacedoniaHeadlines();
+  if (macedoniaNewsCache?.headlines === headlines) return macedoniaNewsCache.media;
+  const media = headlines.then(async (articles) => {
+    if (!articles.length) return { sources: [], summary: "", issue: "news_unavailable" };
+    const enriched = await Promise.all(articles.map(async (article) => ({ ...article, description: await timeSummary(article) })));
+    return mediaFromArticles(enriched);
+  });
+  macedoniaNewsCache = { headlines, media };
   return media;
+}
+
+async function countryPreview(country, language) {
+  let background;
+  let headlines = [];
+  const tasks = [wikipediaBackground(country, language).then((value) => { background = value; })];
+  if (country === "Macedonia" && language === "mk") {
+    tasks.push(getMacedoniaHeadlines().then((value) => { headlines = value; }));
+  }
+  let timer;
+  try {
+    await Promise.race([Promise.all(tasks), new Promise((resolve) => { timer = setTimeout(resolve, 2200); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  const general = background?.text.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+  return {
+    country, language, preview: true, general,
+    analysisSources: general ? { general: [background.citation] } : {},
+    news: mediaFromArticles(headlines).sources.map(({ title, source, url, publishedAt }) => ({ title, source, link: url, publishedAt }))
+  };
 }
 
 async function mediaWithPublisherFallback(country, research) {
@@ -1091,7 +1133,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.8.0"
+    version: "10.9.0"
   });
 });
 
@@ -1111,6 +1153,14 @@ app.get("/country/:name", async (req, res) => {
     console.error("Country route error:", err.message);
     res.status(500).json({ error: "Failed to build country profile." });
   }
+});
+
+app.get("/country/:name/preview", async (req, res) => {
+  const country = normalizeCountryName(req.params.name);
+  if (!country) return res.status(404).json({ error: "Unknown country." });
+  const language = req.query.lang === "mk" ? "mk" : "en";
+  res.set("Cache-Control", "public, max-age=30");
+  res.json(await countryPreview(country, language));
 });
 
 app.get("/country/:name/notes", (req, res) => {
