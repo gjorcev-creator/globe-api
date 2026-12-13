@@ -598,9 +598,16 @@ const publisherFeeds = [
   { name: "The Guardian", url: "https://www.theguardian.com/world/rss", domains: ["theguardian.com"] },
   { name: "France 24", url: "https://www.france24.com/en/rss", domains: ["france24.com"] }
 ];
+const additionalPreviewFeeds = [
+  { name: "The Guardian", url: "https://www.theguardian.com/world/eu/rss", domains: ["theguardian.com"] },
+  { name: "Euronews", url: "https://www.euronews.com/rss?level=theme&name=news", domains: ["euronews.com"] },
+  { name: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml", domains: ["aljazeera.com"] },
+  { name: "DW", url: "https://rss.dw.com/rdf/rss-en-all", domains: ["dw.com"] }
+];
 const macedoniaFeed = { name: "TIME.mk", url: "https://time.mk/rss/makedonija", domains: ["time.mk"] };
 const rssParser = new RssParser();
 let rssCache;
+let previewRssCache;
 let macedoniaHeadlinesCache;
 let macedoniaNewsCache;
 
@@ -628,6 +635,14 @@ function getPublisherArticles() {
   return articles;
 }
 
+function getPreviewPublisherArticles() {
+  if (previewRssCache?.expiresAt > Date.now()) return previewRssCache.articles;
+  const articles = Promise.all([getPublisherArticles(), ...additionalPreviewFeeds.map(readPublisherFeed)])
+    .then((items) => items.flat());
+  previewRssCache = { expiresAt: Date.now() + 5 * 60000, articles };
+  return articles;
+}
+
 function searchPreviewNews(country, missing, local, international, now) {
   const domains = missing.includes("local") && !local.length ? [] : [...new Set([
     ...(missing.includes("local") ? local : []), ...(missing.includes("international") ? international : [])
@@ -642,7 +657,7 @@ function searchPreviewNews(country, missing, local, international, now) {
 
 const previewNews = createCountryNews({
   readFeed: readPublisherFeed,
-  readInternational: getPublisherArticles,
+  readInternational: getPreviewPublisherArticles,
   search: OPENAI_API_KEY ? searchPreviewNews : null,
   translate: OPENAI_API_KEY ? (texts, language) => translateProfileText(texts, language, 7000) : null
 });
@@ -1156,7 +1171,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.10.1"
+    version: "10.10.2"
   });
 });
 

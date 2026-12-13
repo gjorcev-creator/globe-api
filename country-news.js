@@ -2,7 +2,7 @@ const day = 86400000;
 const cacheMs = 300000;
 const internationalDomains = [
   "bbc.com", "bbc.co.uk", "theguardian.com", "france24.com", "reuters.com",
-  "apnews.com", "aljazeera.com", "politico.eu", "ft.com", "dw.com"
+  "apnews.com", "aljazeera.com", "politico.eu", "ft.com", "dw.com", "euronews.com"
 ];
 
 const localFeeds = {
@@ -73,7 +73,7 @@ const localPublishers = {
 
 const aliases = {
   Macedonia: "North Macedonia|Macedonian|Skopje|Mickoski",
-  "European Union": "European Union|EU|European Commission|European Parliament|Eurozone",
+  "European Union": "European Union|EU|European Commission|European Parliament|Eurozone|Brussels|Europe|European",
   "United States": "United States|U.S.|US|American|White House|Washington",
   "United Kingdom": "United Kingdom|UK|British|Britain|Westminster|Downing Street",
   France: "France|French|Paris|Macron", Germany: "Germany|German|Berlin|Bundestag|Merz",
