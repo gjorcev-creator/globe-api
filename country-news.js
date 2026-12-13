@@ -14,6 +14,7 @@ const localFeeds = {
     ["Euractiv", "https://www.euractiv.com/feed/", "euractiv.com"],
     ["EUobserver", "https://euobserver.com/rss", "euobserver.com"]
   ],
+  Fiji: [["FBC News", "https://www.fbcnews.com.fj/feed/", "fbcnews.com.fj", true]],
   France: [
     ["France 24", "https://www.france24.com/en/france/rss", "france24.com", true],
     ["The Local France", "https://www.thelocal.fr/feeds/rss.php", "thelocal.fr", true]
@@ -149,8 +150,11 @@ function selectNews(entries, now = Date.now()) {
 function parseSearchArticles(parts, country, missing, now = Date.now()) {
   let rows;
   try {
-    const json = parts.map(({ text }) => text).join("").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
-    rows = JSON.parse(json).articles;
+    const text = parts.map((part) => part.text).join("");
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start < 0 || end < start) return [];
+    rows = JSON.parse(text.slice(start, end + 1)).articles;
   } catch {
     return [];
   }
@@ -200,7 +204,7 @@ function createCountryNews({ readFeed, readInternational, search, translate }) {
       const domains = localDomains(country);
       const [world, local] = await Promise.all([readInternational(), Promise.all((localFeeds[country] || []).map(fromLocalFeed))]);
       const now = Date.now();
-      const ranked = [...world.filter((article) => countryMatches(country, `${article.title} ${article.description}`))
+      const ranked = [...world.filter((article) => countryMatches(country, article.title))
         .map((article) => ({ ...article, scope: hasDomain(article.url, domains) ? "local" : "international" })),
         ...local.flat().filter((article) => article.domestic || countryMatches(country, `${article.title} ${article.description}`))]
         .map((article) => ({ ...article, priority: priorityTopics.test(`${article.title} ${article.description}`) }));

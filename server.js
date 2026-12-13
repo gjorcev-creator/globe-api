@@ -1156,7 +1156,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "globe-api",
-    version: "10.10.0"
+    version: "10.10.1"
   });
 });
 

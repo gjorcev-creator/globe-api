@@ -81,10 +81,10 @@ test("supports the EU and a country without a configured local feed and tolerate
       fallbackCountry = country;
       if (country === "European Union") throw new Error("provider offline");
       assert.deepEqual(missing, ["international", "local"]);
-      const url = "https://example.com/fiji-election";
+      const url = "https://example.com/vanuatu-election";
       return [{ annotations: [{ type: "url_citation", url }], text: JSON.stringify({ articles: [{
-        url, title: "Fiji election debate", source: "Publisher", scope: "local", language: "en",
-        topic: "politics", publisherCountry: "Fiji", publishedAt: new Date(now - hour).toISOString()
+        url, title: "Vanuatu election debate", source: "Publisher", scope: "local", language: "en",
+        topic: "politics", publisherCountry: "Vanuatu", publishedAt: new Date(now - hour).toISOString()
       }] }) }];
     },
     translate: async () => { throw new Error("provider offline"); }
@@ -92,8 +92,8 @@ test("supports the EU and a country without a configured local feed and tolerate
   const eu = await engine.read("European Union", "mk");
   assert.deepEqual(eu.news.map(({ scope }) => scope), ["local", "international"]);
   assert.equal(eu.newsTranslationStatus, "unavailable");
-  const fiji = await engine.read("Fiji", "en");
-  assert.equal(fallbackCountry, "Fiji");
-  assert.equal(fiji.news.length, 1);
-  assert.equal(fiji.news[0].scope, "local");
+  const vanuatu = await engine.read("Vanuatu", "en");
+  assert.equal(fallbackCountry, "Vanuatu");
+  assert.equal(vanuatu.news.length, 1);
+  assert.equal(vanuatu.news[0].scope, "local");
 });
